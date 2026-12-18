@@ -13,7 +13,7 @@ $metadataPath = Join-Path $env:WINDIR 'System32\WinMetadata'
 $compilerArguments = @(
     '/nologo', '/codepage:65001', '/target:winexe', '/platform:anycpu', '/optimize+', '/langversion:5',
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
-    '/reference:System.Web.Extensions.dll',
+    '/reference:System.Web.Extensions.dll', '/reference:System.IO.Compression.dll',
     '/reference:Microsoft.CSharp.dll',
     ('/reference:' + (Join-Path $frameworkPath 'System.Runtime.dll')),
     ('/reference:' + (Join-Path $frameworkPath 'System.Runtime.WindowsRuntime.dll')),
@@ -23,6 +23,9 @@ $compilerArguments = @(
     ('/win32manifest:' + (Join-Path $PSScriptRoot 'source\app.manifest')),
     ('/out:' + $OutputPath),
     (Join-Path $PSScriptRoot 'source\Program.cs'),
+    (Join-Path $PSScriptRoot 'source\GitHubUpdates.cs'),
+    (Join-Path $PSScriptRoot 'source\UpdateInstaller.cs'),
+    (Join-Path $PSScriptRoot 'source\UpdateWindow.cs'),
     (Join-Path $PSScriptRoot 'source\BatteryReader.cs'),
     (Join-Path $PSScriptRoot 'source\Monitor.cs'),
     (Join-Path $PSScriptRoot 'source\DeviceConnectionWatcher.cs'),

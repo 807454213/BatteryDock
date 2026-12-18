@@ -12,11 +12,17 @@
 ## 开始使用
 
 1. 在 Windows 蓝牙设置中配对并连接外设。
-2. 从 Releases 下载 `BatteryDock-v0.7.0-win.zip`，解压到准备长期使用的文件夹，运行 **电量坞.exe**。
+2. 从 Releases 下载 `BatteryDock-v0.8.0-win.zip`，解压到准备长期使用的文件夹，运行 **电量坞.exe**。
 3. 打开 **管理设备**，勾选希望监测的设备。首次使用默认显示漫步者 W820NB 和 AOC GK300/93。可以取消勾选，或选择 **恢复默认设备**。
 4. 需要常驻时开启 **开机自启**。关闭面板会收起到托盘，单击托盘数字可重新打开。选择 **退出** 可完全关闭。
 
-从旧版升级时，先从托盘退出旧版，再用新版替换原位置的程序。设置沿用旧版。如果更改程序位置，请在新位置重新开启自启。
+## 软件更新
+
+从 v0.8.0 起，点击主面板底部或托盘右键菜单中的 **检查更新**，即可查看当前版本和新版说明。点击 **下载并安装** 后，电量坞从本项目的 GitHub Releases 下载正式版，核对 SHA-256、程序名称和版本，再原位替换程序并自动重启。下载过程中可以取消。如果新版未能启动，程序会尝试恢复旧版。
+
+默认在启动约 12 秒后检查一次，之后每 24 小时检查一次。发现新版时会在托盘提醒，后台检查失败时一小时后重试。可在更新窗口或托盘右键菜单关闭 **自动检查更新**，关闭后仍可手动检查。
+
+v0.7.0 及以前的版本需要手动升级一次。先从托盘退出旧版，再将新版 `电量坞.exe` 放回原位置。请使用当前账户可写的文件夹。程序保留设备选择和界面设置，移动程序后请重新开启自启。
 
 ## 看电量和设置提醒
 
@@ -40,7 +46,7 @@ Windows 的记录有时会滞后，界面时间表示程序读取系统记录的
 
 ## 数据和自启
 
-应用不联网，不上传设备数据，不记录电量历史。设置保存在 `%LOCALAPPDATA%\BatteryDock\widget.json`，包括界面偏好、刷新频率、提醒阈值、所选设备名称与标识。通用设备使用哈希标识，配置中不保存原始蓝牙地址。开启自启时，程序在当前用户的启动文件夹创建 `电量坞.lnk`，登录后以 `--background` 运行。
+检查与下载更新时会连接 GitHub，发送请求时包含应用版本。设备名称、蓝牙地址、电量和本地设置不会随请求上传。电量监测可离线使用，不记录电量历史。设置保存在 `%LOCALAPPDATA%\BatteryDock\widget.json`，包括界面偏好、自动检查开关、刷新频率、提醒阈值、所选设备名称与标识。通用设备使用哈希标识，配置中不保存原始蓝牙地址。开启自启时，程序在当前用户的启动文件夹创建 `电量坞.lnk`，登录后以 `--background` 运行。
 
 排查问题时可手动导出选中设备的 JSON 记录。导出包含设备名称和本地标识，请在分享前检查内容。目标文件必须尚不存在。
 
@@ -64,6 +70,11 @@ Get-Content -LiteralPath $report -Encoding UTF8
 - [BatteryReader.cs](source/BatteryReader.cs) 读取 Windows 设备属性，合并同一设备的多个蓝牙配置文件。
 - [DeviceConnectionWatcher.cs](source/DeviceConnectionWatcher.cs) 监听已配对设备的连接状态。
 - [Monitor.cs](source/Monitor.cs) 处理设备选择、托盘摘要与提醒冷却。
+- [GitHubUpdates.cs](source/GitHubUpdates.cs) 读取正式版本信息并校验下载包，[UpdateInstaller.cs](source/UpdateInstaller.cs) 负责替换、重启与失败恢复。
 - [Program.cs](source/Program.cs) 和 [DesktopWidget.cs](source/DesktopWidget.cs) 共用每轮的读取结果。
+
+### 发布兼容更新
+
+发布正式版时使用 `v主版本.次版本.修订号` 标签，将程序集和清单版本同步到该版本。将 `电量坞.exe` 放在 ZIP 根目录，上传名为 `BatteryDock-v主版本.次版本.修订号-win.zip` 的附件，等待 GitHub 提供该附件的 SHA-256 摘要。ZIP 和程序各自不能超过 32 MiB。更新过程中只替换 EXE，保留同目录其他文件。请保留新版启动确认协议，供旧版本判断重启是否成功。
 
 电量属性读取思路参考 [2.4G-battery-viewer](https://github.com/yszyszysz233/2.4G-battery-viewer/blob/main/bt_battery.py)。该属性并非公开稳定的系统接口，兼容性可能因 Windows 或驱动版本变化。连接监听参考 Microsoft 的 [DeviceWatcher](https://learn.microsoft.com/en-us/uwp/api/windows.devices.enumeration.devicewatcher) 和 [蓝牙设备标志定义](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/shared/bthdef.h)。

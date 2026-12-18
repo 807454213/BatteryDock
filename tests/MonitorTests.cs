@@ -16,14 +16,15 @@ internal class MonitorTests
     {
         File.WriteAllText(path, "{\"NightMode\":true,\"Visible\":false,\"X\":42}");
         WidgetSettings s = WidgetSettings.Load(path);
-        Check(s.NightMode && !s.Visible && s.X == 42 && s.Devices.Length == 2 &&
+        Check(s.CheckUpdates && s.NightMode && !s.Visible && s.X == 42 && s.Devices.Length == 2 &&
             s.IntervalSeconds == 60 && s.WarningPercent == 20, "v0.6 migration");
+        s.CheckUpdates = false;
         s.IntervalSeconds = 300;
         s.WarningPercent = 0;
         s.Devices = new[] { new DeviceChoice { Key = "extra", Name = "Office" } };
         Check(s.Save(path), "atomic replacement");
         WidgetSettings saved = WidgetSettings.Load(path);
-        Check(saved.IntervalSeconds == 300 && saved.WarningPercent == 0 && saved.Devices.Single().Key == "extra",
+        Check(!saved.CheckUpdates && saved.IntervalSeconds == 300 && saved.WarningPercent == 0 && saved.Devices.Single().Key == "extra",
             "save and reload settings");
         File.WriteAllText(path, "{\"Devices\":[null,{}],\"WarningPercent\":-1,\"IntervalSeconds\":0}");
         saved = WidgetSettings.Load(path);
@@ -34,6 +35,7 @@ internal class MonitorTests
 
     private static void Main()
     {
+        UpdateTests.Run();
         string temp = Path.GetTempFileName();
         try { TestSettings(temp); }
         finally { File.Delete(temp); }

@@ -11,6 +11,7 @@ namespace BatteryDock
         public bool Visible = true;
         public bool TopMost;
         public bool NightMode;
+        public bool CheckUpdates = true;
         public int? X;
         public int? Y;
         public int IntervalSeconds = 60;

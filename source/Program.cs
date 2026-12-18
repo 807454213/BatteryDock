@@ -38,10 +38,11 @@ namespace BatteryDock
                 catch { return 1; }
             }
             bool background = Array.IndexOf(args, "--background") >= 0;
+            Action handoff = UpdateInstaller.GetHandoff(args);
             bool first;
-            using (Mutex mutex = new Mutex(true, @"Local\BatteryDock.2026", out first))
+            using (Mutex mutex = new Mutex(false, @"Local\BatteryDock.2026", out first))
             {
-                if (!first)
+                if (!first && handoff == null)
                 {
                     if (!background) PostMessage(new IntPtr(0xffff), ShowMessage, IntPtr.Zero, IntPtr.Zero);
                     return 0;
@@ -49,13 +50,20 @@ namespace BatteryDock
                 SetProcessDPIAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new BatteryWindow(background));
+                var window = new BatteryWindow(background);
+                if (handoff != null)
+                {
+                    EventHandler initialized = null;
+                    initialized = delegate { Application.Idle -= initialized; handoff(); };
+                    Application.Idle += initialized;
+                }
+                Application.Run(window);
             }
             return 0;
         }
     }
 
-    public sealed class BatteryWindow : Form
+    public sealed partial class BatteryWindow : Form
     {
         private static Color Background { get { return DockArt.Canvas; } }
         private static Color Foreground { get { return DockArt.Ink; } }
@@ -164,7 +172,7 @@ namespace BatteryDock
             emptyHint.Height = 106;
             emptyHint.Visible = false;
             emptyHint.Click += delegate { ShowDevices(); };
-            connection = AddLabel("正在读取设备…", 30, 648, 410, 22, 9, Muted, FontStyle.Regular);
+            connection = AddLabel("正在读取设备…", 30, 648, 275, 22, 9, Muted, FontStyle.Regular);
             connection.Name = "ConnectionStatus";
             stamp = AddLabel("等待首次读取", 30, 455, 172, 22, 8.5F, Muted, FontStyle.Regular);
             stamp.Name = "ReadTime";
@@ -252,6 +260,7 @@ namespace BatteryDock
             nightMenu.CheckedChanged += delegate { if (!syncingNight) SetNightMode(nightMenu.Checked, true); };
             menu.Items.Add(nightMenu);
             menu.Items.Add(new ToolStripSeparator());
+            ConfigureUpdates(menu);
             menu.Items.Add("退出", null, delegate { Quit(); });
             tray = new NotifyIcon();
             tray.ContextMenuStrip = menu;
@@ -357,6 +366,7 @@ namespace BatteryDock
             monitoringStarted = true;
             EnsureConnectionWatcher();
             timer.Start();
+            ScheduleUpdateCheck(12000);
             SetWidgetVisible(widgetSettings.Visible, false);
             RefreshReading();
         }
@@ -667,6 +677,7 @@ namespace BatteryDock
                 resourcesDisposed = true;
                 quitting = true;
                 if (timer != null) { timer.Stop(); timer.Dispose(); }
+                updateTimer.Dispose();
                 if (deviceRefreshTimer != null) { deviceRefreshTimer.Stop(); deviceRefreshTimer.Dispose(); }
                 if (connectionWatcher != null)
                 {
