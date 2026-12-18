@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -39,104 +40,72 @@ namespace BatteryDock
 
         public static BatteryReading[] ReadAll()
         {
-            return new BatteryReading[] { Read("W820NB"), Read("GK300") };
+            return Scan().Selected(WidgetSettings.Load().Devices);
         }
 
-        public static BatteryReading Read(string nameFilter)
+        internal static Snapshot Scan()
         {
-            string filter = String.IsNullOrWhiteSpace(nameFilter) ? "W820NB" : nameFilter.Trim();
-            BatteryReading result = new BatteryReading
-            {
-                DeviceKey = filter,
-                DeviceName = filter.IndexOf("GK300", StringComparison.OrdinalIgnoreCase) >= 0 ? "AOC GK300/93" : "EDIFIER W820NB",
-                ObservedAt = DateTime.Now,
-                Source = "Windows 蓝牙电量记录",
-                Message = "暂未找到设备，请确认已在 Windows 中配对。"
-            };
             try
             {
-                List<PnpBattery> candidates = ReadPnpCandidates(filter);
-                List<KnownDevice> known = ReadKnownDevices();
-                PnpBattery selected = null;
-                bool? selectedConnected = null;
-                int selectedRank = Int32.MinValue;
-                foreach (PnpBattery candidate in candidates)
-                {
-                    bool? connected = FindConnection(candidate, known);
-                    int rank = (connected == true ? 100 : connected == null ? 50 : 0)
-                        + (candidate.Level.HasValue ? 10 : 0)
-                        + (candidate.Name.IndexOf("Hands-Free", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0);
-                    if (rank > selectedRank)
-                    {
-                        selected = candidate;
-                        selectedConnected = connected;
-                        selectedRank = rank;
-                    }
-                }
+                List<PnpBattery> nodes = ReadPnpCandidates();
+                List<KnownDevice> known = null;
+                try { known = ReadKnownDevices(); }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+                return Collect(nodes, known);
+            }
+            catch (InvalidOperationException) { return new Snapshot { Failed = true }; }
+        }
 
-                if (selected != null)
-                {
-                    result.DeviceName = CleanName(selected.Name);
-                    result.Connected = selectedConnected;
-                    if (selectedConnected == false)
-                    {
-                        result.Message = "设备未连接，请开机并连接这台电脑。";
-                        if (selected.Level.HasValue)
-                            result.Message += "Windows 上次记录为 " + selected.Level.Value.ToString(CultureInfo.InvariantCulture) + "%，不代表当前电量。";
-                    }
-                    else
-                    {
-                        result.Level = selected.Level;
-                        if (selectedConnected == true)
-                            result.Message = selected.Level.HasValue
-                                ? "已连接。电量由设备上报，Windows 的记录可能稍有延迟。"
-                                : "已连接，但 Windows 暂无有效电量记录，请稍候刷新。";
-                        else
-                            result.Message = selected.Level.HasValue
-                                ? "无法确认蓝牙连接状态；显示的是 Windows 已有记录，不代表当前电量。"
-                                : "无法确认蓝牙连接状态，Windows 也暂无有效电量记录。";
-                    }
-                }
-                else if (known != null)
-                {
-                    KnownDevice matched = null;
-                    foreach (KnownDevice device in known)
-                    {
-                        if (device.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
-                            continue;
-                        if (matched == null || device.Connected)
-                            matched = device;
-                    }
-                    if (matched != null)
-                    {
-                        result.DeviceName = matched.Name;
-                        result.Connected = matched.Connected;
-                        result.Message = matched.Connected
-                            ? "已连接，但 Windows 暂无有效电量记录，请稍候刷新。"
-                            : "设备未连接，请开机并连接这台电脑。";
-                    }
-                }
-                else
-                {
-                    result.Message = "暂时无法确认蓝牙设备，请确认蓝牙已开启并稍候刷新。";
-                }
-            }
-            catch (DllNotFoundException)
+        private static string KeyFor(PnpBattery node)
+        {
+            if (node.Name.IndexOf("W820NB", StringComparison.OrdinalIgnoreCase) >= 0) return "W820NB";
+            if (node.Name.IndexOf("GK300", StringComparison.OrdinalIgnoreCase) >= 0) return "GK300";
+            // A stable local key distinguishes identically named devices without storing a MAC address.
+            string identity = node.Address.HasValue ? node.Address.Value.ToString("X12") : node.InstanceId;
+            using (SHA256 hash = SHA256.Create())
+                return "BT-" + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(identity.ToUpperInvariant())), 0, 12).Replace("-", "");
+        }
+
+        internal static Snapshot Collect(List<PnpBattery> nodes, List<KnownDevice> known)
+        {
+            Snapshot snapshot = new Snapshot();
+            Dictionary<string, int> ranks = new Dictionary<string, int>();
+            Dictionary<string, BatteryReading> best = new Dictionary<string, BatteryReading>();
+            foreach (PnpBattery node in nodes)
             {
-                result.Message = "此电脑缺少 Windows 蓝牙组件，暂时无法读取。";
+                string key = KeyFor(node);
+                bool? connected = FindConnection(node, known);
+                int rank = (connected == true ? 100 : connected == false ? 50 : 0)
+                    + (node.Level.HasValue ? 10 : 0)
+                    + (node.Name.IndexOf("Hands-Free", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0);
+                if (best.ContainsKey(key) && ranks[key] >= rank) continue;
+                ranks[key] = rank;
+                best[key] = new BatteryReading {
+                    DeviceKey = key, DeviceName = CleanName(node.Name), Connected = connected,
+                    Level = connected == false ? null : node.Level, ObservedAt = snapshot.Time,
+                    Source = "Windows 蓝牙电量记录",
+                    Message = connected == false ? "设备未连接" : connected == null ?
+                        "无法确认连接状态，电量可能为旧记录" : node.Level.HasValue ?
+                        "已连接，电量由设备上报" : "已连接，等待设备上报电量"
+                };
             }
-            catch (EntryPointNotFoundException)
+            foreach (DeviceChoice preset in MonitorState.Defaults())
             {
-                result.Message = "此 Windows 版本暂不支持所需的蓝牙读取接口。";
+                if (best.ContainsKey(preset.Key)) continue;
+                KnownDevice match = known == null ? null : known.Find(device =>
+                    device.Name.IndexOf(preset.Key, StringComparison.OrdinalIgnoreCase) >= 0 && device.Connected);
+                if (match == null && known != null) match = known.Find(device =>
+                    device.Name.IndexOf(preset.Key, StringComparison.OrdinalIgnoreCase) >= 0);
+                best[preset.Key] = new BatteryReading {
+                    DeviceKey = preset.Key, DeviceName = match == null ? preset.Name : match.Name,
+                    Connected = match == null ? (bool?)null : match.Connected, ObservedAt = snapshot.Time,
+                    Message = match == null ? "未找到设备，请检查蓝牙连接" :
+                        match.Connected ? "已连接，等待设备上报电量" : "设备未连接"
+                };
             }
-            catch (Exception)
-            {
-                result.Level = null;
-                result.Connected = null;
-                result.Message = "暂时无法读取设备状态，请确认蓝牙已开启并稍候刷新。";
-            }
-            result.ObservedAt = DateTime.Now;
-            return result;
+            snapshot.Available.AddRange(best.Values);
+            return snapshot;
         }
 
         private static string CleanName(string name)
@@ -145,7 +114,7 @@ namespace BatteryDock
             return suffix >= 0 ? name.Substring(0, suffix) : name;
         }
 
-        private static List<PnpBattery> ReadPnpCandidates(string filter)
+        private static List<PnpBattery> ReadPnpCandidates()
         {
             List<PnpBattery> result = new List<PnpBattery>();
             IntPtr devices = SetupDiGetClassDevsW(IntPtr.Zero, null, IntPtr.Zero, DigcfPresent | DigcfAllClasses);
@@ -175,8 +144,8 @@ namespace BatteryDock
                     string name = ReadDeviceString(devices, ref data, SpdrpFriendlyName);
                     if (String.IsNullOrEmpty(name))
                         name = ReadDeviceString(devices, ref data, SpdrpDeviceDesc);
-                    if (name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
-                        continue;
+                    if (String.IsNullOrWhiteSpace(name)) continue;
+                    name = name.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
                     byte[] bytes = new byte[16];
                     uint propertyType;
                     Devpropkey key = BatteryKey;
@@ -185,7 +154,9 @@ namespace BatteryDock
                         (uint)bytes.Length, out required, 0) && propertyType == DevpropTypeByte
                         && required == 1 && bytes[0] <= 100)
                         level = bytes[0];
-                    Match addressMatch = Regex.Match(iid, @"(?:DEV_|&|BLUETOOTHDEVICE_)([0-9A-F]{12})(?:_|$)", RegexOptions.IgnoreCase);
+                    if (!level.HasValue && name.IndexOf("W820NB", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        name.IndexOf("GK300", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    Match addressMatch = Regex.Match(iid, @"(?:DEV_|&|BLUETOOTHDEVICE_)([0-9A-F]{12})(?:_|\\|$)", RegexOptions.IgnoreCase);
                     ulong address = 0;
                     bool hasAddress = addressMatch.Success && UInt64.TryParse(addressMatch.Groups[1].Value,
                         NumberStyles.HexNumber, CultureInfo.InvariantCulture, out address);
@@ -200,7 +171,7 @@ namespace BatteryDock
                             bleConnected = (BitConverter.ToUInt32(bytes, 0) & 0x01000000) != 0;
                         }
                     }
-                    result.Add(new PnpBattery { Name = name, Level = level, Address = hasAddress ? (ulong?)address : null, BleConnected = bleConnected });
+                    result.Add(new PnpBattery { InstanceId = iid, Name = name, Level = level, Address = hasAddress ? (ulong?)address : null, BleConnected = bleConnected });
                 }
             }
             finally
@@ -277,8 +248,8 @@ namespace BatteryDock
             return match == null ? (bool?)null : match.Connected;
         }
 
-        private sealed class PnpBattery { internal string Name; internal int? Level; internal ulong? Address; internal bool? BleConnected; }
-        private sealed class KnownDevice { internal string Name; internal ulong Address; internal bool Connected; }
+        internal sealed class PnpBattery { internal string InstanceId; internal string Name; internal int? Level; internal ulong? Address; internal bool? BleConnected; }
+        internal sealed class KnownDevice { internal string Name; internal ulong Address; internal bool Connected; }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct Devpropkey { internal Guid Fmtid; internal uint Pid; }

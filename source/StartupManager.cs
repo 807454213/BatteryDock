@@ -20,7 +20,11 @@ namespace BatteryDock
 
         public static bool IsEnabled()
         {
-            if (!File.Exists(ShortcutPath) || IsDisabledByWindows()) return false;
+            return File.Exists(ShortcutPath) && !IsDisabledByWindows() && MatchesShortcut(false);
+        }
+
+        private static bool MatchesShortcut(bool allowMoved)
+        {
             object shell = null, shortcut = null;
             try
             {
@@ -28,8 +32,12 @@ namespace BatteryDock
                 shortcut = ((dynamic)shell).CreateShortcut(ShortcutPath);
                 string target = ((dynamic)shortcut).TargetPath;
                 string arguments = ((dynamic)shortcut).Arguments;
-                return String.Equals(Path.GetFullPath(target), Path.GetFullPath(ExecutablePath), StringComparison.OrdinalIgnoreCase)
-                    && String.Equals(arguments.Trim(), "--background", StringComparison.OrdinalIgnoreCase);
+                if (String.IsNullOrEmpty(target) || !String.Equals(arguments.Trim(), "--background", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                if (String.Equals(Path.GetFullPath(target), Path.GetFullPath(ExecutablePath), StringComparison.OrdinalIgnoreCase))
+                    return true;
+                return allowMoved && String.Equals(Path.GetFileName(target), "电量坞.exe", StringComparison.OrdinalIgnoreCase)
+                    && ((dynamic)shortcut).Description == "电量坞 · 无线设备电量监测";
             }
             finally
             {
@@ -49,6 +57,8 @@ namespace BatteryDock
 
         public static void SetEnabled(bool enabled)
         {
+            if (File.Exists(ShortcutPath) && !MatchesShortcut(enabled))
+                throw new InvalidOperationException("启动文件夹中已有其他同名快捷方式，已保留原文件。");
             if (!enabled)
             {
                 if (File.Exists(ShortcutPath)) File.Delete(ShortcutPath);

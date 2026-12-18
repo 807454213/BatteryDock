@@ -10,7 +10,7 @@ namespace BatteryDock
     {
         internal static bool NightMode;
         internal static Color Ink { get { return NightMode ? Color.FromArgb(231, 239, 231) : Color.FromArgb(34, 54, 47); } }
-        internal static Color Muted { get { return NightMode ? Color.FromArgb(151, 169, 158) : Color.FromArgb(123, 137, 130); } }
+        internal static Color Muted { get { return NightMode ? Color.FromArgb(151, 169, 158) : Color.FromArgb(90, 109, 100); } }
         internal static Color Canvas { get { return NightMode ? Color.FromArgb(18, 25, 21) : Color.FromArgb(245, 247, 244); } }
         internal static Color Green { get { return NightMode ? Color.FromArgb(174, 215, 145) : Color.FromArgb(46, 124, 88); } }
         internal static Color Surface { get { return NightMode ? Color.FromArgb(28, 38, 31) : Color.White; } }
@@ -174,29 +174,33 @@ namespace BatteryDock
         }
     }
 
-    internal sealed class IntervalPicker : DockButton
+    internal sealed class ChoicePicker : DockButton
     {
         private int selectedIndex;
         internal event EventHandler SelectedIndexChanged;
         private readonly ContextMenuStrip options = new ContextMenuStrip();
-        private readonly string[] captions = { "30 秒", "1 分钟", "5 分钟" };
+        private readonly string[] captions;
         internal int SelectedIndex
         {
             get { return selectedIndex; }
             set
             {
                 if (value < 0 || value >= captions.Length) return;
+                if (selectedIndex == value && Text.Length > 0) return;
                 selectedIndex = value;
+                for (int i = 0; i < options.Items.Count; i++)
+                    ((ToolStripMenuItem)options.Items[i]).Checked = i == value;
                 Text = captions[value] + "   ⌄";
                 if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty);
             }
         }
-        internal IntervalPicker()
+        internal ChoicePicker(string[] labels)
         {
+            captions = labels;
             DrawBorder = true;
             FillColor = Color.White;
             BackColor = Color.White;
-            options.ShowImageMargin = false;
+            options.ShowImageMargin = true;
             options.Font = new Font("Microsoft YaHei UI", 9F);
             for (int i = 0; i < captions.Length; i++)
             {
@@ -204,7 +208,7 @@ namespace BatteryDock
                 options.Items.Add(captions[i], null, delegate { SelectedIndex = index; });
             }
             Click += delegate { options.Show(this, new Point(0, Height + 3)); };
-            SelectedIndex = 1;
+            SelectedIndex = 0;
         }
         internal void ApplyTheme()
         {
@@ -243,7 +247,7 @@ namespace BatteryDock
 
     internal sealed class SurfacePanel : Panel
     {
-        internal int[] Dividers = new int[] { 62, 124 };
+        internal int[] Dividers = new int[] { 74 };
         internal SurfacePanel() { DoubleBuffered = true; BackColor = Color.White; }
         protected override void OnPaintBackground(PaintEventArgs e)
         {
@@ -253,32 +257,34 @@ namespace BatteryDock
             DockArt.Fill(g, new RectangleF(0, 0, Width, Height), 20F * Width / 524F, DockArt.Surface);
             float scale = Width / 524F;
             using (Pen line = new Pen(DockArt.Divider))
+            {
                 foreach (int y in Dividers) g.DrawLine(line, 20 * scale, y * scale, Width - 20 * scale, y * scale);
+                g.DrawLine(line, Width / 2F, 16 * scale, Width / 2F, Height - 16 * scale);
+            }
         }
     }
 
     internal sealed class BatteryCard : Control
     {
         private BatteryReading current;
-        private readonly bool keyboard;
-        internal BatteryCard() : this(false) { }
-        internal BatteryCard(bool isKeyboard)
+        private int threshold;
+        internal BatteryCard()
         {
-            keyboard = isKeyboard;
             DoubleBuffered = true;
             BackColor = DockArt.Canvas;
             AccessibleName = "设备电量";
             AccessibleRole = AccessibleRole.Graphic;
         }
-        internal void UpdateReading(BatteryReading reading)
+        internal void UpdateReading(BatteryReading reading, int warningPercent)
         {
+            threshold = warningPercent;
             current = reading;
-            AccessibleDescription = reading.DeviceName + "，" + (reading.Level.HasValue ? reading.Level.Value + "%" : "暂无电量");
+            AccessibleDescription = MonitorState.Label(reading) + "，" + MonitorState.Status(reading);
             Invalidate();
         }
-        internal static Color LevelColor(int? level)
+        internal static Color LevelColor(int? level, int warningPercent)
         {
-            return !level.HasValue ? DockArt.Muted : level.Value <= 20 ?
+            return !level.HasValue ? DockArt.Muted : MonitorState.IsLow(level.Value, warningPercent) ?
                 (DockArt.NightMode ? Color.FromArgb(255, 149, 136) : Color.FromArgb(204, 87, 76)) :
                 level.Value < 60 ? (DockArt.NightMode ? Color.FromArgb(232, 193, 107) : Color.FromArgb(182, 132, 41)) : DockArt.Green;
         }
@@ -287,11 +293,17 @@ namespace BatteryDock
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            g.ScaleTransform(Width / 524F, Height / 184F);
-            DockArt.Fill(g, new RectangleF(0, 2, 524, 182), 22, DockArt.Edge);
-            DockArt.Fill(g, new RectangleF(0, 0, 524, 181), 22, DockArt.Surface);
+            g.ScaleTransform(Width / 524F, Height / 144F);
+            DockArt.Fill(g, new RectangleF(0, 2, 524, 142), 22, DockArt.Edge);
+            DockArt.Fill(g, new RectangleF(0, 0, 524, 141), 22, DockArt.Surface);
+            GraphicsState illustration = g.Save();
+            g.TranslateTransform(14, -2);
+            g.ScaleTransform(0.82F, 0.82F);
             using (Brush wash = new SolidBrush(DockArt.Wash)) g.FillEllipse(wash, 23, 17, 138, 138);
-            if (keyboard) Keyboard(g);
+            bool keyboard = current != null && current.DeviceKey == "GK300";
+            bool generic = current != null && current.DeviceKey != "W820NB" && !keyboard;
+            if (generic) Bluetooth(g);
+            else if (keyboard) Keyboard(g);
             else
             {
                 GraphicsState state = g.Save();
@@ -301,30 +313,41 @@ namespace BatteryDock
                 g.Restore(state);
             }
 
+            g.Restore(illustration);
             int? level = current == null ? null : current.Level;
             bool online = current != null && current.Connected == true;
-            Color tint = LevelColor(level);
-            DockArt.Text(g, keyboard ? "A O C" : "E D I F I E R", new RectangleF(180, 14, 320, 20), 7.5F, DockArt.Muted, FontStyle.Regular, false);
-            DockArt.Text(g, keyboard ? "GK300/93" : "W820NB", new RectangleF(177, 38, 184, 36), 19, DockArt.Ink, FontStyle.Bold, false);
-            DockArt.Fill(g, new RectangleF(180, 90, online ? 72 : 94, 23), 11.5F, online ? DockArt.Positive : DockArt.Wash);
-            using (Brush dot = new SolidBrush(online ? DockArt.Green : DockArt.Muted)) g.FillEllipse(dot, 191, 99, 5, 5);
+            Color tint = online ? LevelColor(level, threshold) : DockArt.Muted;
+            DockArt.Text(g, generic ? "B L U E T O O T H" : keyboard ? "A O C" : "E D I F I E R", new RectangleF(158, 12, 320, 18), 7.5F, DockArt.Muted, FontStyle.Regular, false);
+            DockArt.Text(g, current == null ? "读取中" : MonitorState.Label(current), new RectangleF(155, 30, 209, 34), generic ? 13 : 19, DockArt.Ink, FontStyle.Bold, false);
+            DockArt.Fill(g, new RectangleF(158, 70, online ? 72 : 94, 23), 11.5F, online ? DockArt.Positive : DockArt.Wash);
+            using (Brush dot = new SolidBrush(online ? DockArt.Green : DockArt.Muted)) g.FillEllipse(dot, 169, 79, 5, 5);
             string status = current == null ? "读取中" : online ? "已连接" : current.Connected == false ? "未连接" : "状态待确认";
-            DockArt.Text(g, status, new RectangleF(202, 90, 84, 23), 8, online ? DockArt.Green : DockArt.Muted, FontStyle.Regular, false);
+            DockArt.Text(g, status, new RectangleF(180, 70, 84, 23), 8, online ? DockArt.Green : DockArt.Muted, FontStyle.Regular, false);
             using (Font number = new Font("Segoe UI", 43, FontStyle.Bold, GraphicsUnit.Pixel))
             using (Brush ink = new SolidBrush(level.HasValue ? DockArt.Ink : DockArt.Muted))
             using (StringFormat format = new StringFormat())
             {
                 format.Alignment = StringAlignment.Far;
                 format.LineAlignment = StringAlignment.Center;
-                g.DrawString(level.HasValue ? level.Value + "%" : "—", number, ink, new RectangleF(362, 33, 133, 64), format);
+                g.DrawString(level.HasValue ? level.Value + "%" : "—", number, ink, new RectangleF(362, 24, 133, 64), format);
             }
             string caption = current != null && current.Connected == false ? "请开机并连接这台电脑" :
-                current != null && current.Connected == null ? "连接状态待确认，电量可能为旧记录" :
-                !level.HasValue ? "等待设备上报电量" : level.Value <= 20 ? "电量偏低，记得充电" : level.Value < 60 ? "电量尚可" : "电量充足，安心使用";
-            DockArt.Text(g, caption, new RectangleF(180, 152, 313, 21), 8, DockArt.Muted, FontStyle.Regular, false);
-            DockArt.Fill(g, new RectangleF(180, 133, 310, 5), 2.5F, DockArt.Track);
+                current != null && current.Connected == null ? (level.HasValue ? "连接状态待确认，电量可能为旧记录" : current.Message) :
+                !level.HasValue ? "等待设备上报电量" : MonitorState.IsLow(level.Value, threshold) ? "电量偏低，记得充电" : level.Value < 60 ? "电量尚可" : "电量充足，安心使用";
+            DockArt.Text(g, caption, new RectangleF(158, 113, 335, 21), 8, DockArt.Muted, FontStyle.Regular, false);
+            DockArt.Fill(g, new RectangleF(158, 103, 332, 5), 2.5F, DockArt.Track);
             if (level.HasValue && level.Value > 0)
-                DockArt.Fill(g, new RectangleF(180, 133, Math.Max(5, 310F * level.Value / 100), 5), 2.5F, tint);
+                DockArt.Fill(g, new RectangleF(158, 103, Math.Max(5, 332F * level.Value / 100), 5), 2.5F, tint);
+        }
+        internal static void Bluetooth(Graphics g)
+        {
+            using (Pen stroke = new Pen(DockArt.Ink, 7))
+            {
+                stroke.StartCap = stroke.EndCap = LineCap.Round;
+                stroke.LineJoin = LineJoin.Round;
+                g.DrawLines(stroke, new[] { new Point(69, 64), new Point(114, 106), new Point(91, 128),
+                    new Point(91, 45), new Point(114, 67), new Point(69, 110) });
+            }
         }
         private static void Keyboard(Graphics g)
         {

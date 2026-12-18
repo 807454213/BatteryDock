@@ -1,4 +1,4 @@
-param([string]$OutputPath)
+﻿param([string]$OutputPath)
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrEmpty($OutputPath)) { $OutputPath = Join-Path $PSScriptRoot '电量坞.exe' }
 $compilerPath = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $compilerPath)) {
 $frameworkPath = Split-Path -Parent $compilerPath
 $metadataPath = Join-Path $env:WINDIR 'System32\WinMetadata'
 $compilerArguments = @(
-    '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/langversion:5',
+    '/nologo', '/codepage:65001', '/target:winexe', '/platform:anycpu', '/optimize+', '/langversion:5',
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
     '/reference:System.Web.Extensions.dll',
     '/reference:Microsoft.CSharp.dll',
@@ -24,6 +24,7 @@ $compilerArguments = @(
     ('/out:' + $OutputPath),
     (Join-Path $PSScriptRoot 'source\Program.cs'),
     (Join-Path $PSScriptRoot 'source\BatteryReader.cs'),
+    (Join-Path $PSScriptRoot 'source\Monitor.cs'),
     (Join-Path $PSScriptRoot 'source\DeviceConnectionWatcher.cs'),
     (Join-Path $PSScriptRoot 'source\AssemblyInfo.cs'),
     (Join-Path $PSScriptRoot 'source\StartupManager.cs'),

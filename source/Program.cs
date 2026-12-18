@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -29,7 +30,9 @@ namespace BatteryDock
                 try
                 {
                     BatteryReading[] result = BatteryReader.ReadAll();
-                    File.WriteAllText(args[1], new JavaScriptSerializer().Serialize(result), new UTF8Encoding(false));
+                    string data = new JavaScriptSerializer().Serialize(result);
+                    using (FileStream file = new FileStream(args[1], FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    using (StreamWriter writer = new StreamWriter(file, new UTF8Encoding(false))) writer.Write(data);
                     return 0;
                 }
                 catch { return 1; }
@@ -58,7 +61,17 @@ namespace BatteryDock
         private static Color Foreground { get { return DockArt.Ink; } }
         private static Color Muted { get { return DockArt.Muted; } }
         private readonly BatteryCard card;
-        private readonly BatteryCard keyboardCard;
+        private readonly BatteryCard secondCard;
+        private readonly Button manage, prevPage, nextPage, emptyHint;
+        private readonly Label heading;
+        private readonly ChoicePicker warning;
+        private readonly ContextMenuStrip deviceMenu = new ContextMenuStrip();
+        private readonly MonitorState monitor = new MonitorState();
+        private Snapshot snapshot = new Snapshot();
+        private BatteryReading[] selected;
+        private int page;
+        private int? lastNumber;
+        private bool iconReady;
         private readonly DesktopWidget desktopWidget;
         private readonly WidgetSettings widgetSettings;
         private readonly CheckBox widgetSwitch;
@@ -69,14 +82,13 @@ namespace BatteryDock
         private readonly Label stamp;
         private readonly Label note;
         private readonly Button refresh;
-        private readonly IntervalPicker interval;
+        private readonly ChoicePicker interval;
         private readonly CheckBox startup;
         private readonly Label startupHint;
         private readonly NotifyIcon tray;
         private readonly System.Windows.Forms.Timer timer;
         private readonly System.Windows.Forms.Timer deviceRefreshTimer;
         private DeviceConnectionWatcher connectionWatcher;
-        private bool connectionEventsAvailable;
         private Icon trayIcon;
         private bool reading;
         private bool quitting;
@@ -87,7 +99,6 @@ namespace BatteryDock
         private bool monitoringStarted;
         private bool backgroundLaunchHandled;
         private readonly bool startInBackground;
-        private readonly Dictionary<string, DateTime> lastWarnings = new Dictionary<string, DateTime>();
 
         public BatteryWindow() : this(false) { }
 
@@ -100,7 +111,7 @@ namespace BatteryDock
             Name = "BatteryWindow";
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(580, 862);
+            ClientSize = new Size(580, 684);
             FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -109,76 +120,102 @@ namespace BatteryDock
             Font = new Font("Microsoft YaHei UI", 9F);
             DoubleBuffered = true;
 
-            Label title = AddLabel("电量坞", 82, 27, 320, 39, 22, Foreground, FontStyle.Bold);
-            Label subtitle = AddLabel("你的无线设备，一眼掌握。", 84, 69, 320, 23, 9, Muted, FontStyle.Regular);
+            Label title = AddLabel("电量坞", 82, 22, 250, 38, 21, Foreground, FontStyle.Bold);
+            Label subtitle = AddLabel("蓝牙设备电量", 84, 61, 185, 22, 9, Muted, FontStyle.Regular);
             title.MouseDown += DragHeader;
             subtitle.MouseDown += DragHeader;
-            Button minimize = MakeButton("−", "MinimizeButton", 490, 18, 30, false);
+            Button minimize = MakeButton("−", "MinimizeButton", 484, 14, 32, false);
             minimize.Height = 30;
+            minimize.AccessibleName = "最小化";
             minimize.Click += delegate { WindowState = FormWindowState.Minimized; };
-            Button close = MakeButton("×", "CloseButton", 530, 18, 30, false);
+            Button close = MakeButton("×", "CloseButton", 524, 14, 32, false);
             close.Height = 30;
+            close.AccessibleName = "收起到托盘";
             close.Click += delegate { Close(); };
-            AddLabel("夜间模式", 420, 68, 78, 22, 8.5F, Muted, FontStyle.Regular);
+            AddLabel("夜间模式", 424, 59, 78, 22, 9, Muted, FontStyle.Regular);
             nightSwitch = new DockToggle();
             nightSwitch.Name = "NightModeCheckBox";
             nightSwitch.AccessibleName = "夜间模式";
-            nightSwitch.SetBounds(506, 65, 46, 26);
+            nightSwitch.SetBounds(506, 55, 46, 26);
             nightSwitch.Checked = widgetSettings.NightMode;
             Controls.Add(nightSwitch);
             nightSwitch.CheckedChanged += delegate { if (!syncingNight) SetNightMode(nightSwitch.Checked, true); };
-            AddLabel("我的设备", 28, 120, 240, 26, 11, Foreground, FontStyle.Bold);
-            refresh = MakeButton("立即刷新", "RefreshButton", 424, 110, 128, true);
+            heading = AddLabel("我的设备", 28, 103, 152, 27, 11, Foreground, FontStyle.Bold);
+            prevPage = MakeButton("‹", "PreviousPage", 177, 96, 33, false);
+            prevPage.AccessibleName = "上一页";
+            prevPage.Click += delegate { ChangePage(-1); };
+            nextPage = MakeButton("›", "NextPage", 213, 96, 33, false);
+            nextPage.AccessibleName = "下一页";
+            nextPage.Click += delegate { ChangePage(1); };
+            prevPage.Visible = nextPage.Visible = false;
+            manage = MakeButton("管理设备", "ManageDevices", 316, 96, 106, false);
+            manage.Click += delegate { ShowDevices(); };
+            refresh = MakeButton("立即刷新", "RefreshButton", 432, 96, 120, true);
             refresh.Click += delegate { RefreshReading(); };
-
             card = new BatteryCard();
-            card.Name = "BatteryCard";
-            card.SetBounds(28, 158, 524, 184);
+            card.Name = "FirstDevice";
+            card.SetBounds(28, 144, 524, 144);
             Controls.Add(card);
-            keyboardCard = new BatteryCard(true);
-            keyboardCard.Name = "KeyboardCard";
-            keyboardCard.SetBounds(28, 356, 524, 184);
-            Controls.Add(keyboardCard);
-            connection = AddLabel("正在读取设备…", 30, 828, 390, 22, 8.5F, Muted, FontStyle.Regular);
+            secondCard = new BatteryCard();
+            secondCard.Name = "SecondDevice";
+            secondCard.SetBounds(28, 300, 524, 144);
+            Controls.Add(secondCard);
+            emptyHint = MakeButton("＋  选择其他蓝牙设备", "AddDevice", 28, 315, 524, false);
+            emptyHint.Height = 106;
+            emptyHint.Visible = false;
+            emptyHint.Click += delegate { ShowDevices(); };
+            connection = AddLabel("正在读取设备…", 30, 648, 410, 22, 9, Muted, FontStyle.Regular);
             connection.Name = "ConnectionStatus";
-            stamp = AddLabel("等待首次读取", 30, 553, 524, 22, 8.5F, Muted, FontStyle.Regular);
+            stamp = AddLabel("等待首次读取", 30, 455, 172, 22, 8.5F, Muted, FontStyle.Regular);
             stamp.Name = "ReadTime";
-            note = AddLabel("电量由设备上报，更新可能略有延迟。", 30, 579, 524, 26, 8.5F, Muted, FontStyle.Regular);
+            note = AddLabel("电量由设备上报，更新可能略有延迟。", 212, 455, 340, 22, 8.5F, Muted, FontStyle.Regular);
             note.Name = "ReadingDetail";
 
             SurfacePanel settings = new SurfacePanel();
             settings.Name = "SettingsPanel";
-            settings.SetBounds(28, 615, 524, 188);
+            settings.SetBounds(28, 487, 524, 144);
             Controls.Add(settings);
-            Label refreshLabel = AddLabel("刷新频率", 20, 146, 220, 26, 10, Foreground, FontStyle.Regular);
-            refreshLabel.BackColor = Color.White;
-            settings.Controls.Add(refreshLabel);
-            interval = new IntervalPicker();
+            settings.Controls.Add(AddLabel("刷新频率", 19, 100, 96, 25, 9.5F, Foreground, FontStyle.Regular));
+            interval = new ChoicePicker(new[] { "30 秒", "1 分钟", "5 分钟" });
             interval.Name = "RefreshInterval";
-            interval.SetBounds(380, 137, 124, 34);
-            interval.SelectedIndex = 1;
+            interval.AccessibleName = "刷新频率";
+            interval.SetBounds(131, 92, 110, 36);
+            interval.SelectedIndex = Array.IndexOf(MonitorState.Intervals, widgetSettings.IntervalSeconds);
             settings.Controls.Add(interval);
-
-            Button exit = MakeButton("退出", "ExitButton", 466, 818, 88, false);
-            exit.Height = 30;
+            settings.Controls.Add(AddLabel("低电量提醒", 282, 100, 108, 25, 9.5F, Foreground, FontStyle.Regular));
+            warning = new ChoicePicker(new[] { "关闭", "10%", "20%", "30%", "40%" });
+            warning.Name = "WarningThreshold";
+            warning.AccessibleName = "低电量提醒";
+            warning.SetBounds(393, 92, 110, 36);
+            warning.SelectedIndex = Array.IndexOf(MonitorState.Thresholds, widgetSettings.WarningPercent);
+            settings.Controls.Add(warning);
+            warning.SelectedIndexChanged += delegate
+            {
+                widgetSettings.WarningPercent = MonitorState.Thresholds[warning.SelectedIndex];
+                iconReady = false;
+                if (selected != null) Present();
+                SaveSettings();
+                RefreshReading();
+            };
+            Button exit = MakeButton("退出", "ExitButton", 470, 639, 82, false);
+            exit.Height = 32;
             exit.Click += delegate { Quit(); };
-            Label startupLabel = AddLabel("开机自启", 20, 10, 260, 27, 10, Foreground, FontStyle.Bold);
-            startupLabel.BackColor = Color.White;
-            settings.Controls.Add(startupLabel);
+            settings.Controls.Add(AddLabel("开机自启", 19, 14, 160, 25, 10, Foreground, FontStyle.Bold));
             startup = new DockToggle();
             startup.Name = "StartupCheckBox";
-            startup.SetBounds(450, 17, 48, 28);
-            startup.ForeColor = Foreground;
-            startup.Cursor = Cursors.Hand;
+            startup.SetBounds(193, 21, 48, 28);
             settings.Controls.Add(startup);
-            startupHint = AddLabel("", 20, 36, 410, 23, 8.3F, Muted, FontStyle.Regular);
-            startupHint.BackColor = Color.White;
+            startupHint = AddLabel("", 19, 41, 172, 24, 8.3F, Muted, FontStyle.Regular);
             settings.Controls.Add(startupHint);
             startupHint.Name = "StartupStatus";
             startup.CheckedChanged += delegate
             {
                 if (syncingStartup) return;
                 try { StartupManager.SetEnabled(startup.Checked); }
+                catch (InvalidOperationException conflict)
+                {
+                    MessageBox.Show(this, conflict.Message, "电量坞", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
                 catch (Exception)
                 {
                     MessageBox.Show(this, "无法更改开机自启，请检查当前用户的启动文件夹是否可写。", "电量坞", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -188,16 +225,12 @@ namespace BatteryDock
             Activated += delegate { SyncStartup(); };
             SyncStartup();
 
-            Label widgetLabel = AddLabel("桌面小组件", 20, 73, 260, 27, 10, Foreground, FontStyle.Bold);
-            widgetLabel.BackColor = Color.White;
-            settings.Controls.Add(widgetLabel);
-            Label widgetHint = AddLabel("可拖动，右键可置顶", 20, 99, 410, 23, 8.3F, Muted, FontStyle.Regular);
-            widgetHint.BackColor = Color.White;
-            settings.Controls.Add(widgetHint);
+            settings.Controls.Add(AddLabel("桌面小组件", 282, 14, 164, 25, 10, Foreground, FontStyle.Bold));
+            settings.Controls.Add(AddLabel("可拖动，右键可置顶", 282, 41, 168, 24, 8.3F, Muted, FontStyle.Regular));
             widgetSwitch = new DockToggle();
             widgetSwitch.Name = "WidgetCheckBox";
             widgetSwitch.AccessibleName = "桌面小组件";
-            widgetSwitch.SetBounds(450, 81, 48, 28);
+            widgetSwitch.SetBounds(455, 21, 48, 28);
             widgetSwitch.Checked = widgetSettings.Visible;
             settings.Controls.Add(widgetSwitch);
             widgetSwitch.CheckedChanged += delegate
@@ -232,8 +265,8 @@ namespace BatteryDock
                 if (e.Button == MouseButtons.Left) ShowPanel();
             };
             timer = new System.Windows.Forms.Timer();
-            timer.Interval = 60000;
-            timer.Tick += delegate { RefreshReading(); };
+            timer.Interval = widgetSettings.IntervalSeconds * 1000;
+            timer.Tick += delegate { EnsureConnectionWatcher(); RefreshReading(); };
             deviceRefreshTimer = new System.Windows.Forms.Timer();
             deviceRefreshTimer.Interval = 3000;
             deviceRefreshTimer.Tick += delegate
@@ -245,7 +278,9 @@ namespace BatteryDock
             };
             interval.SelectedIndexChanged += delegate
             {
-                timer.Interval = new int[] { 30000, 60000, 300000 }[interval.SelectedIndex];
+                widgetSettings.IntervalSeconds = MonitorState.Intervals[interval.SelectedIndex];
+                timer.Interval = widgetSettings.IntervalSeconds * 1000;
+                SaveSettings();
             };
             desktopWidget = new DesktopWidget(widgetSettings, ShowPanel, RefreshReading, delegate { SetWidgetVisible(false, true); });
             desktopWidget.NightModeChanged += delegate(bool value) { SetNightMode(value, true); };
@@ -275,7 +310,7 @@ namespace BatteryDock
                 DockArt.ThemeMenu(tray.ContextMenuStrip);
                 desktopWidget.ApplyTheme();
                 Invalidate(true);
-                if (persist) widgetSettings.Save();
+                if (persist) SaveSettings();
             }
             finally { syncingNight = false; }
         }
@@ -285,7 +320,7 @@ namespace BatteryDock
             if (control is SurfacePanel) inSurface = true;
             control.BackColor = inSurface ? DockArt.Surface : DockArt.Canvas;
             control.ForeColor = control is Label && control.Font.Size < 10 ? DockArt.Muted : DockArt.Ink;
-            IntervalPicker picker = control as IntervalPicker;
+            ChoicePicker picker = control as ChoicePicker;
             DockButton button = control as DockButton;
             if (picker != null) picker.ApplyTheme();
             else if (button != null)
@@ -305,8 +340,8 @@ namespace BatteryDock
             try
             {
                 startup.Checked = StartupManager.IsEnabled();
-                startupHint.Text = startup.Checked ? "已开启，登录后自动驻留托盘" :
-                    (StartupManager.IsDisabledByWindows() ? "已在 Windows 启动应用中禁用" : "登录后在托盘安静运行");
+                startupHint.Text = startup.Checked ? "登录后驻留托盘" :
+                    (StartupManager.IsDisabledByWindows() ? "已被 Windows 禁用" : "当前未开启");
             }
             catch
             {
@@ -320,21 +355,31 @@ namespace BatteryDock
         {
             if (monitoringStarted || quitting) return;
             monitoringStarted = true;
+            EnsureConnectionWatcher();
+            timer.Start();
+            SetWidgetVisible(widgetSettings.Visible, false);
+            RefreshReading();
+        }
+
+        private void EnsureConnectionWatcher()
+        {
+            if (quitting) return;
             try
             {
+                if (connectionWatcher != null)
+                {
+                    if (connectionWatcher.IsRunning) return;
+                    connectionWatcher.Dispose();
+                }
                 connectionWatcher = new DeviceConnectionWatcher();
                 connectionWatcher.Changed += OnDeviceConnectionChanged;
                 connectionWatcher.Start();
-                connectionEventsAvailable = true;
             }
             catch (Exception)
             {
                 if (connectionWatcher != null) connectionWatcher.Dispose();
                 connectionWatcher = null;
             }
-            timer.Start();
-            SetWidgetVisible(widgetSettings.Visible, false);
-            RefreshReading();
         }
 
         private void OnDeviceConnectionChanged()
@@ -367,7 +412,7 @@ namespace BatteryDock
                     desktopWidget.Show();
                 }
                 else desktopWidget.Hide();
-                if (persist) widgetSettings.Save();
+                if (persist) SaveSettings();
             }
             finally { syncingWidget = false; }
         }
@@ -410,6 +455,115 @@ namespace BatteryDock
             return button;
         }
 
+        private void SaveSettings()
+        {
+            if (!widgetSettings.Save()) note.Text = "设置未保存，请检查本地文件夹的写入权限。";
+        }
+
+        private void ChangePage(int delta)
+        {
+            page = Math.Max(0, Math.Min((widgetSettings.Devices.Length - 1) / 2, page + delta));
+            DisplayPage();
+        }
+
+        private void DisplayPage()
+        {
+            int pages = (selected.Length + 1) / 2;
+            page = Math.Min(page, pages - 1);
+            int first = 2 * page;
+            heading.Text = "我的设备" + (pages > 1 ? "   " + (page + 1) + " / " + pages : "");
+            prevPage.Visible = nextPage.Visible = pages > 1;
+            prevPage.Enabled = page > 0;
+            nextPage.Enabled = page + 1 < pages;
+            card.UpdateReading(selected[first], widgetSettings.WarningPercent);
+            secondCard.Visible = first + 1 < selected.Length;
+            emptyHint.Visible = first + 1 >= selected.Length;
+            if (first + 1 < selected.Length) secondCard.UpdateReading(selected[first + 1], widgetSettings.WarningPercent);
+        }
+
+        private void ShowDevices()
+        {
+            PopulateDeviceMenu();
+            deviceMenu.Show(manage, new Point(0, manage.Height + 3));
+        }
+
+        private void PopulateDeviceMenu()
+        {
+            while (deviceMenu.Items.Count > 0)
+            {
+                ToolStripItem old = deviceMenu.Items[0];
+                deviceMenu.Items.RemoveAt(0);
+                old.Dispose();
+            }
+            var choices = new List<DeviceChoice>(widgetSettings.Devices);
+            foreach (DeviceChoice preset in MonitorState.Defaults())
+                if (!choices.Any(d => d.Key == preset.Key)) choices.Add(preset);
+            foreach (BatteryReading found in snapshot.Available)
+                if (!choices.Any(d => d.Key == found.DeviceKey))
+                    choices.Add(new DeviceChoice { Key = found.DeviceKey, Name = MonitorState.Label(found) });
+
+            var title = deviceMenu.Items.Add("选择 1 至 " + MonitorState.MaxDevices + " 台设备");
+            title.Enabled = false;
+            deviceMenu.Items.Add(new ToolStripSeparator());
+            foreach (DeviceChoice device in choices)
+            {
+                bool active = widgetSettings.Devices.Any(d => d.Key == device.Key);
+                BatteryReading reading = snapshot.Available.Find(r => r.DeviceKey == device.Key);
+                string state = reading == null ? "未找到" : MonitorState.Status(reading);
+                string name = device.Name;
+                if (name.Length > 32) name = name.Substring(0, 30) + "…";
+                if (choices.Count(d => d.Name == device.Name) > 1 && device.Key.Length >= 4)
+                    name += " · " + device.Key.Substring(device.Key.Length - 4);
+                var option = new ToolStripMenuItem(name.Replace("&", "&&") + "     " + state);
+                option.Checked = active;
+                option.Enabled = active ? widgetSettings.Devices.Length > 1 : widgetSettings.Devices.Length < MonitorState.MaxDevices;
+                option.Click += delegate
+                {
+                    var updated = new List<DeviceChoice>(widgetSettings.Devices);
+                    if (active) updated.RemoveAll(d => d.Key == device.Key);
+                    else updated.Add(device);
+                    widgetSettings.Devices = updated.ToArray();
+                    if (!active) page = (updated.Count - 1) / 2;
+                    Present();
+                    SaveSettings();
+                };
+                deviceMenu.Items.Add(option);
+            }
+            deviceMenu.Items.Add(new ToolStripSeparator());
+            deviceMenu.Items.Add("重新检测设备", null, delegate { RefreshReading(); });
+            deviceMenu.Items.Add("恢复默认设备", null, delegate
+            {
+                widgetSettings.Devices = MonitorState.Defaults();
+                Present();
+                SaveSettings();
+            });
+            DockArt.ThemeMenu(deviceMenu);
+        }
+
+        private void Present()
+        {
+            selected = snapshot.Selected(widgetSettings.Devices);
+            DisplayPage();
+            desktopWidget.UpdateReadings(selected);
+            connection.Text = connectionWatcher != null ? "后台监测中 · 连接变化时自动刷新" : "定时监测中 · 蓝牙连接通知暂不可用";
+            stamp.Text = (snapshot.Failed ? "读取失败 " : "更新于 ") + snapshot.Time.ToString("HH:mm:ss");
+            note.Text = snapshot.Failed ? "暂时无法读取设备，请稍后刷新。" : "电量由 Windows 提供，设备上报可能有延迟。";
+            int? lowest = MonitorState.Lowest(selected);
+            if (!iconReady || lastNumber != lowest)
+            {
+                Color tint = !lowest.HasValue ? Color.FromArgb(151, 169, 191) :
+                    MonitorState.IsLow(lowest.Value, widgetSettings.WarningPercent) ? Color.FromArgb(255, 124, 133) :
+                    lowest.Value < 60 ? Color.FromArgb(255, 207, 111) : Color.FromArgb(110, 231, 191);
+                Icon next = NumberIcon(lowest.HasValue ? lowest.Value.ToString() : "--", tint);
+                tray.Icon = next;
+                trayIcon.Dispose();
+                trayIcon = next;
+                lastNumber = lowest;
+                iconReady = true;
+            }
+            tray.Text = snapshot.Failed ? "电量坞 · 读取失败" : MonitorState.TrayText(selected);
+        }
+
         private async void RefreshReading()
         {
             if (reading || quitting || IsDisposed) return;
@@ -418,61 +572,16 @@ namespace BatteryDock
             refresh.Text = "读取中…";
             try
             {
-                BatteryReading[] results = await Task.Run(delegate { return BatteryReader.ReadAll(); });
+                try { snapshot = await Task.Run(() => BatteryReader.Scan()); }
+                catch (Exception) { snapshot = new Snapshot { Failed = true }; }
                 if (quitting || IsDisposed) return;
-                card.UpdateReading(results[0]);
-                keyboardCard.UpdateReading(results[1]);
-                desktopWidget.UpdateReadings(results);
-                connection.Text = connectionEventsAvailable ? "后台监测中 · 连接变化时自动刷新" : "定时监测中 · 蓝牙连接通知暂不可用";
-                stamp.Text = "更新于 " + results[0].ObservedAt.ToString("HH:mm:ss");
-                note.Text = "电量来自 Windows 记录，更新可能有延迟；断开时隐藏旧电量。";
-                int? lowest = null;
-                foreach (BatteryReading item in results)
-                    if (item.Connected == true && item.Level.HasValue)
-                        lowest = lowest.HasValue ? Math.Min(lowest.Value, item.Level.Value) : item.Level;
-                string number = lowest.HasValue ? lowest.Value.ToString() : "--";
-                Color tint = !lowest.HasValue ? Color.FromArgb(151, 169, 191) : lowest.Value <= 20 ? Color.FromArgb(255, 124, 133) : lowest.Value < 60 ? Color.FromArgb(255, 207, 111) : Color.FromArgb(110, 231, 191);
-                Icon next = NumberIcon(number, tint);
-                tray.Icon = next;
-                Icon previous = trayIcon;
-                trayIcon = next;
-                previous.Dispose();
-                tray.Text = "电量坞 · 耳机：" + ShortValue(results[0]) + " · 键盘：" + ShortValue(results[1]);
-
-                List<string> lowDevices = new List<string>();
-                foreach (BatteryReading item in results)
+                Present();
+                string[] low = monitor.Warnings(selected, widgetSettings.WarningPercent, DateTime.UtcNow);
+                if (low.Length > 0)
                 {
-                    if (item.Level.HasValue && item.Level.Value > 20) lastWarnings.Remove(item.DeviceKey);
-                    if (item.Connected != true || !item.Level.HasValue || item.Level.Value > 20) continue;
-                    DateTime previousWarning;
-                    if (!lastWarnings.TryGetValue(item.DeviceKey, out previousWarning) || DateTime.Now - previousWarning >= TimeSpan.FromMinutes(30))
-                    {
-                        lowDevices.Add((item.DeviceKey == "GK300" ? "GK300/93" : "W820NB") + " " + item.Level.Value + "%");
-                        lastWarnings[item.DeviceKey] = DateTime.Now;
-                    }
-                }
-                if (lowDevices.Count > 0)
-                    tray.ShowBalloonTip(6000, "电量坞 · 电量偏低", String.Join("、", lowDevices.ToArray()) + "，请及时充电。", ToolTipIcon.Warning);
-            }
-            catch (Exception)
-            {
-                if (!IsDisposed && !quitting)
-                {
-                    BatteryReading[] unavailable = new BatteryReading[]
-                    {
-                        new BatteryReading { DeviceKey = "W820NB", DeviceName = "EDIFIER W820NB", ObservedAt = DateTime.Now },
-                        new BatteryReading { DeviceKey = "GK300", DeviceName = "AOC GK300/93", ObservedAt = DateTime.Now }
-                    };
-                    card.UpdateReading(unavailable[0]);
-                    keyboardCard.UpdateReading(unavailable[1]);
-                    desktopWidget.UpdateReadings(unavailable);
-                    connection.Text = "读取暂时失败";
-                    note.Text = "可稍后点击刷新。";
-                    tray.Text = "电量坞：读取失败";
-                    Icon next = NumberIcon("--", Muted);
-                    tray.Icon = next;
-                    trayIcon.Dispose();
-                    trayIcon = next;
+                    string message = String.Join("、", low);
+                    if (message.Length > 220) message = low.Length + " 台设备电量偏低";
+                    tray.ShowBalloonTip(6000, "电量坞 · 电量偏低", message + "，请及时充电。", ToolTipIcon.Warning);
                 }
             }
             finally
@@ -485,13 +594,6 @@ namespace BatteryDock
                 }
             }
         }
-
-        private static string ShortValue(BatteryReading item)
-        {
-            if (item.Connected == false) return "未连接";
-            return item.Level.HasValue ? item.Level.Value + "%" + (item.Connected == null ? "(记录)" : "") : "暂无电量";
-        }
-
 
         private void ShowPanel()
         {
@@ -510,7 +612,7 @@ namespace BatteryDock
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
-            if (e.Y < 100 * DeviceScale) DragHeader(this, e);
+            if (e.Y < 90 * DeviceScale) DragHeader(this, e);
             base.OnMouseDown(e);
         }
         private float DeviceScale { get { return ClientSize.Width / 580F; } }
@@ -532,7 +634,7 @@ namespace BatteryDock
             base.OnPaint(e);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            DockArt.Mark(g, new RectangleF(28 * DeviceScale, 30 * DeviceScale, 42 * DeviceScale, 42 * DeviceScale));
+            DockArt.Mark(g, new RectangleF(28 * DeviceScale, 25 * DeviceScale, 42 * DeviceScale, 42 * DeviceScale));
             using (GraphicsPath edge = DockArt.Round(new RectangleF(0.5F, 0.5F, Width - 1, Height - 1), 22 * DeviceScale))
             using (Pen pen = new Pen(DockArt.Edge)) g.DrawPath(pen, edge);
         }
@@ -550,6 +652,11 @@ namespace BatteryDock
             // including this window while it is hidden in the tray.
             if (message.Msg == 0x0219 && message.WParam.ToInt64() == 0x0007)
                 QueueDeviceRefresh();
+            if (monitoringStarted && message.Msg == 0x0218 && message.WParam.ToInt64() == 0x0012)
+            {
+                EnsureConnectionWatcher();
+                QueueDeviceRefresh();
+            }
             base.WndProc(ref message);
         }
 
@@ -566,6 +673,7 @@ namespace BatteryDock
                     connectionWatcher.Changed -= OnDeviceConnectionChanged;
                     connectionWatcher.Dispose();
                 }
+                deviceMenu.Dispose();
                 if (desktopWidget != null) desktopWidget.Dispose();
                 if (tray != null) { tray.Visible = false; tray.ContextMenuStrip.Dispose(); tray.Dispose(); }
                 if (trayIcon != null) trayIcon.Dispose();

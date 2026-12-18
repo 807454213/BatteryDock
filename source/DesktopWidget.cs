@@ -13,6 +13,7 @@ namespace BatteryDock
         private readonly Action refresh;
         private readonly Action hideWidget;
         private BatteryReading[] readings;
+        private int LogicalHeight { get { return 84 + 68 * (readings == null ? settings.Devices.Length : readings.Length); } }
         private readonly ContextMenuStrip menu;
         private readonly Timer positionTimer;
         private readonly ToolStripMenuItem nightItem;
@@ -30,7 +31,7 @@ namespace BatteryDock
             AccessibleName = Text;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(312, 220);
+            ClientSize = new Size(312, LogicalHeight);
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -122,41 +123,58 @@ namespace BatteryDock
         public void UpdateReadings(BatteryReading[] values)
         {
             readings = values;
-            AccessibleDescription = "W820NB：" + Value(0) + "；GK300/93：" + Value(1);
+            int desiredHeight = (int)Math.Round(LogicalHeight * ClientSize.Width / 312F);
+            if (desiredHeight > 0 && ClientSize.Height != desiredHeight)
+            {
+                ClientSize = new Size(ClientSize.Width, desiredHeight);
+                Rectangle area = Screen.FromControl(this).WorkingArea;
+                if (Bottom > area.Bottom) Top = Math.Max(area.Top, area.Bottom - Height);
+            }
+            AccessibleDescription = String.Join("，", Array.ConvertAll(values,
+                item => MonitorState.Label(item) + " " + MonitorState.Status(item)));
             Invalidate();
-        }
-        private string Value(int index)
-        {
-            BatteryReading item = readings != null && readings.Length > index ? readings[index] : null;
-            return item == null || !item.Level.HasValue ? "暂无电量" : item.Level.Value + "%";
         }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            g.ScaleTransform(ClientSize.Width / 312F, ClientSize.Height / 220F);
-            DockArt.Fill(g, new RectangleF(0, 0, 312, 220), 20, DockArt.Canvas);
-            using (GraphicsPath edge = DockArt.Round(new RectangleF(0.5F, 0.5F, 311, 219), 20))
+            g.ScaleTransform(ClientSize.Width / 312F, ClientSize.Height / (float)LogicalHeight);
+            DockArt.Fill(g, new RectangleF(0, 0, 312, LogicalHeight), 20, DockArt.Canvas);
+            using (GraphicsPath edge = DockArt.Round(new RectangleF(0.5F, 0.5F, 311, LogicalHeight - 1), 20))
             using (Pen pen = new Pen(DockArt.Edge)) g.DrawPath(pen, edge);
             DockArt.Mark(g, new RectangleF(16, 14, 22, 22));
             DockArt.Text(g, "电量坞", new RectangleF(46, 13, 200, 25), 10, DockArt.Ink, FontStyle.Bold, false);
             DockArt.Text(g, "×", new RectangleF(278, 10, 22, 28), 12, DockArt.Muted, FontStyle.Regular, true);
-            DrawRow(g, 0, 54, "W820NB", false);
-            DrawRow(g, 1, 122, "GK300/93", true);
+            int count = readings == null ? settings.Devices.Length : readings.Length;
+            for (int i = 0; i < count; i++)
+            {
+                string key = readings == null ? settings.Devices[i].Key : readings[i].DeviceKey;
+                string name = readings == null ? settings.Devices[i].Name : MonitorState.Label(readings[i]);
+                DrawRow(g, i, 54 + i * 68, name, key);
+            }
             string stamp = readings == null || readings.Length == 0 ? "等待读取" : "更新于 " + readings[0].ObservedAt.ToString("HH:mm");
-            DockArt.Text(g, stamp, new RectangleF(17, 195, 190, 18), 7.5F, DockArt.Muted, FontStyle.Regular, false);
-            DockArt.Text(g, "打开面板", new RectangleF(222, 192, 74, 24), 8, DockArt.Green, FontStyle.Regular, true);
+            DockArt.Text(g, stamp, new RectangleF(17, LogicalHeight - 25, 190, 18), 7.5F, DockArt.Muted, FontStyle.Regular, false);
+            DockArt.Text(g, "打开面板", new RectangleF(222, LogicalHeight - 28, 74, 24), 8, DockArt.Green, FontStyle.Regular, true);
         }
-        private void DrawRow(Graphics g, int index, int y, string name, bool keyboard)
+        private void DrawRow(Graphics g, int index, int y, string name, string key)
         {
             BatteryReading item = readings != null && readings.Length > index ? readings[index] : null;
             int? level = item == null ? null : item.Level;
-            Color color = BatteryCard.LevelColor(level);
+            Color color = item != null && item.Connected == true ?
+                BatteryCard.LevelColor(level, settings.WarningPercent) : DockArt.Muted;
             DockArt.Fill(g, new RectangleF(14, y, 284, 62), 12, DockArt.Surface);
             using (Pen pen = new Pen(DockArt.Ink, 2))
             {
-                if (keyboard)
+                if (key != "GK300" && key != "W820NB")
+                {
+                    GraphicsState iconState = g.Save();
+                    g.TranslateTransform(13, y + 1);
+                    g.ScaleTransform(0.29F, 0.29F);
+                    BatteryCard.Bluetooth(g);
+                    g.Restore(iconState);
+                }
+                else if (key == "GK300")
                 {
                     using (GraphicsPath outline = DockArt.Round(new RectangleF(25, y + 15, 28, 20), 4)) g.DrawPath(pen, outline);
                     for (int row = 0; row < 2; row++) for (int col = 0; col < 4; col++)
@@ -170,9 +188,9 @@ namespace BatteryDock
                     DockArt.Fill(g, new RectangleF(46, y + 22, 7, 14), 3, DockArt.Ink);
                 }
             }
-            DockArt.Text(g, name, new RectangleF(65, y + 8, 148, 21), 9.5F, DockArt.Ink, FontStyle.Bold, false);
+            DockArt.Text(g, name, new RectangleF(65, y + 8, 138, 21), 9.5F, DockArt.Ink, FontStyle.Bold, false);
             string state = item == null ? "正在读取" : item.Connected == false ? "未连接" :
-                item.Connected == null ? "连接状态待确认" : level.HasValue ? "已连接" : "暂无电量上报";
+                item.Connected == null ? (level.HasValue ? "上次记录 · 状态未知" : "状态未知") : level.HasValue ? "已连接" : "暂无电量上报";
             DockArt.Text(g, state, new RectangleF(65, y + 30, 148, 16), 7.5F, DockArt.Muted, FontStyle.Regular, false);
             DockArt.Text(g, level.HasValue ? level.Value + "%" : "—", new RectangleF(202, y + 10, 86, 32), 17.5F, level.HasValue ? color : DockArt.Muted, FontStyle.Bold, true);
             DockArt.Fill(g, new RectangleF(65, y + 51, 219, 4), 2, DockArt.Track);
@@ -183,11 +201,11 @@ namespace BatteryDock
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left) return;
+            if (e.Button != MouseButtons.Left || ClientSize.Width < 1 || ClientSize.Height < 1) return;
             float x = e.X * 312F / ClientSize.Width;
-            float y = e.Y * 220F / ClientSize.Height;
+            float y = e.Y * (float)LogicalHeight / ClientSize.Height;
             if (x >= 274 && y < 44) { hideWidget(); return; }
-            if (x >= 215 && y >= 188) { openPanel(); return; }
+            if (x >= 215 && y >= LogicalHeight - 32) { openPanel(); return; }
             ReleaseCapture();
             SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
         }

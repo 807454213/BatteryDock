@@ -14,6 +14,16 @@ namespace BatteryDock
         private bool disposed;
         internal event Action Changed;
 
+        internal bool IsRunning
+        {
+            get
+            {
+                if (disposed || watcher == null) return false;
+                DeviceWatcherStatus status = watcher.Status;
+                return status == DeviceWatcherStatus.Started || status == DeviceWatcherStatus.EnumerationCompleted;
+            }
+        }
+
         internal void Start()
         {
             string query = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR " +
@@ -80,12 +90,18 @@ namespace BatteryDock
                 connections.Clear();
             }
             if (watcher == null) return;
-            watcher.Added -= OnAdded;
-            watcher.Updated -= OnUpdated;
-            watcher.Removed -= OnRemoved;
-            if (watcher.Status == DeviceWatcherStatus.Started || watcher.Status == DeviceWatcherStatus.EnumerationCompleted)
-                watcher.Stop();
-            watcher = null;
+            try
+            {
+                watcher.Added -= OnAdded;
+                watcher.Updated -= OnUpdated;
+                watcher.Removed -= OnRemoved;
+                DeviceWatcherStatus status = watcher.Status;
+                if (status == DeviceWatcherStatus.Started || status == DeviceWatcherStatus.EnumerationCompleted)
+                    watcher.Stop();
+            }
+            catch (InvalidOperationException) { } // The driver may already have stopped it.
+            catch (System.Runtime.InteropServices.COMException) { }
+            finally { watcher = null; }
         }
     }
 }
